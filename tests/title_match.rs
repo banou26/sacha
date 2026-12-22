@@ -159,8 +159,8 @@ fn reports_the_pair_behind_a_score() {
     assert!(Index::build(&names).title_matches(&["Sakamoto Days".to_string()], ACCEPT).is_empty());
 }
 
-/// frizbee aborts on a needle longer than its score can represent, and in wasm that takes the module
-/// with it. Both sides are needles here, so a very long RELEASE NAME is as dangerous as a long query.
+/// A needle longer than frizbee's score can represent is left out, and both sides are needles here, so
+/// a very long RELEASE NAME has to be survived as well as a long query.
 #[test]
 fn survives_a_name_and_an_alias_longer_than_the_matcher_accepts() {
     let long = "x".repeat(50_000);

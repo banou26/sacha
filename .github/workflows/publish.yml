@@ -218,7 +218,7 @@ jobs:
           # A wasm module that is present but tiny is a build that fell over rather than one that ran.
           BYTES=$(tar xzOf "$TGZ" package/sacha_bg.wasm | wc -c)
           echo "wasm is $BYTES bytes"
-          if [ "$BYTES" -lt 500000 ]; then
+          if [ "$BYTES" -lt 100000 ]; then
             echo "::error::sacha_bg.wasm is only $BYTES bytes, which is not a built module"; exit 1
           fi
 

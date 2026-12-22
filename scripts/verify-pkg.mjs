@@ -7,7 +7,7 @@
 
 import { readFile } from 'node:fs/promises'
 
-import init, { ReleaseIndex, parse } from '../pkg/sacha.js'
+import init, { ReleaseIndex, parse, searchNames } from '../pkg/sacha.js'
 
 await init({ module_or_path: await readFile(new URL('../pkg/sacha_bg.wasm', import.meta.url)) })
 
@@ -58,16 +58,24 @@ for (const [field, want] of Object.entries(wanted)) {
   if (shape[field] !== want) failures.push(`  release name ${field}: ${JSON.stringify(shape[field])}, wanted ${JSON.stringify(want)}`)
 }
 
-// The stub plugin scores every release of a nyaa walk against every title of the show (HOR-513). Built
-// size-first (opt-level "z") this walk took 5.3 s in node on a desktop and held the Nyaa button back by
-// about as long; built at opt-level 2 it takes 0.6 s (1.6 s on a loaded one). The bound leaves room for a slower CI runner.
+// The stub plugin scores every release of a nyaa walk against every title of the show (HOR-513), and its
+// Nyaa button waits for it. A first walk takes 0.2 s in node on a loaded desktop, 1.1 s when built
+// size-first (opt-level "z"), and a CI runner is about twice as slow: the bound sits between the two there.
 const walk = JSON.parse(await readFile(new URL('../tests/rezero-s4-nyaa-walk.json', import.meta.url), 'utf8'))
 const started = performance.now()
 const index = new ReleaseIndex(walk.names)
-index.titleScores(walk.aliases)
-index.free()
+const scores = index.titleScores(walk.aliases)
 const scoredMs = Math.round(performance.now() - started)
-if (scoredMs > 3500) failures.push(`  titleScores over ${walk.names.length} releases x ${walk.aliases.length} titles took ${scoredMs} ms, over the 3500 ms bound: is the release profile size-first again?`)
+if (scoredMs > 1000) failures.push(`  titleScores over ${walk.names.length} releases x ${walk.aliases.length} titles took ${scoredMs} ms, over the 1000 ms bound: is the release profile size-first again?`)
+const named = scores.filter(score => score === 1).length
+if (named !== 395) failures.push(`  ${named} releases of the walk name the show outright, wanted 395`)
+
+index.free()
+
+// Only wasm can show this one: frizbee leaves its filter for one and two typos out there, and 0.12's missed some names.
+if (searchNames(['Attack on Titan Frieren - 02'], ['Friireren'], { maxTypos: 2 }).length !== 1) {
+  failures.push('  a query two slips away from its title was not found')
+}
 
 if (failures.length) {
   console.error(`pkg/ failed ${failures.length} check(s):\n${failures.join('\n')}\n\nRebuild with: npm run build`)

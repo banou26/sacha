@@ -207,8 +207,8 @@ lengths: a longer title scores higher simply for being longer. To compare across
 queries, divide by the query's score against itself.
 
 Queries are capped at `maxQueryLen()` characters (3639 under the default
-scoring) because frizbee aborts beyond that, which in wasm takes the whole
-module down. Over-long queries throw instead.
+scoring), because the score of a longer one does not fit the 16 bits frizbee
+keeps it in. Over-long queries throw.
 
 ### Accuracy
 
@@ -218,7 +218,7 @@ positives.
 
 ### Cost
 
-Parsing is the whole cost; building the index adds nothing measurable, and
+Parsing is most of the cost, the rest of the index less than half, and
 matching an already-parsed list is a rounding error. Measured in wasm under
 node, one query over a freshly parsed list:
 

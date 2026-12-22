@@ -22,7 +22,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # `safe_read` drops frizbee's read past the end of a haystack, which assumes a 4096-byte page and does not hold in wasm linear memory.
-frizbee = { version = "0.12", features = ["safe_read"] }
+frizbee = { version = "0.13", features = ["safe_read"] }
 nom = "7"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
@@ -34,8 +34,8 @@ serde-wasm-bindgen = "0.6"
 serde_json = "1"
 
 [profile.release]
-# speed over size: titleScores over a nyaa walk runs about 10 times faster than at "z" (HOR-513); the wasm grows from
-# 1.08 to 1.48 MB, about 50 KB more on the wire as Cloudflare serves it (brotli)
+# speed over size: titleScores over a nyaa walk runs about 8 times faster than at "z" (HOR-513), for 317 KB of wasm
+# instead of 252
 opt-level = 2
 lto = true
 codegen-units = 1

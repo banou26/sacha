@@ -72,3 +72,34 @@ fn corpus_parse_is_unchanged() {
         expected_lines.len().max(actual_lines.len()),
     );
 }
+
+/// Every title score and search hit over a tenth of the recorded walk and of the nyaa corpus, each lot
+/// pinned as one number. They are what 0.2.6 answered: a faster matcher, or one that looks at fewer
+/// pairs, must not move them.
+#[test]
+fn corpus_matches_are_unchanged() {
+    let walk: serde_json::Value = serde_json::from_str(include_str!("rezero-s4-nyaa-walk.json")).expect("json");
+    let strings = |list: &serde_json::Value| -> Vec<String> { serde_json::from_value(list.clone()).expect("strings") };
+    let nyaa = include_str!("nyaa.txt").lines().map(str::to_string);
+    let names: Vec<String> = strings(&walk["names"]).into_iter().chain(nyaa).step_by(10).collect();
+    let index = sacha::Index::build(&names);
+    let shows = [
+        strings(&walk["aliases"]),
+        ["Attack on Titan", "Shingeki no Kyojin: The Final Season Part 4 (2023)", "進撃の巨人"].map(str::to_string).to_vec(),
+        ["Dr. Stone Season 3 Part 2", "Ranma 1/2", "Golden Kamuy"].map(str::to_string).to_vec(),
+    ];
+
+    let titles = shows.each_ref().map(|show| (index.title_scores(show), index.title_matches(show, 0.0)));
+    let hits = shows.each_ref().map(|show| {
+        [Some(0), Some(1), Some(2), Some(5), None]
+            .map(|max_typos| index.search(show, sacha::SearchConfig { max_typos, ..Default::default() }))
+    });
+    assert_eq!(digest(titles), 0x63c43b7fb637f6c8, "a title score moved, or the pair behind one");
+    assert_eq!(digest(hits), 0xd6d2c24529780c68, "a search hit moved");
+}
+
+/// FNV-1a over the debug text.
+fn digest(answers: impl std::fmt::Debug) -> u64 {
+    let text = format!("{answers:?}");
+    text.bytes().fold(0xcbf29ce484222325, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100000001b3))
+}

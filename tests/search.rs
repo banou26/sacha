@@ -35,8 +35,6 @@ fn ranks_the_right_releases_first() {
     assert!(!matched.contains(&5), "Maid Dragon should not match: {hits:?}");
 }
 
-/// frizbee aborts on a query longer than its score can represent, which in wasm
-/// takes the module with it, so the length is checked instead.
 #[test]
 fn aliases_cover_releases_no_single_query_reaches() {
     let index = Index::build(&names());
@@ -83,13 +81,12 @@ fn reports_the_matching_title_not_the_raw_name() {
     assert!(!scene.title.contains("BDRip"), "{:?}", scene.title);
 }
 
-/// frizbee aborts on a query longer than its score can represent, which in wasm takes the module with it, so the length is checked instead.
+/// A longer query's score does not fit frizbee's 16 bits, so it could not be ranked.
 #[test]
-fn rejects_an_overlong_query_instead_of_aborting() {
+fn rejects_an_overlong_query() {
     let index = Index::build(&names());
     let limit = Index::max_query_len(Some(0));
-    // frizbee's own helper claims 10922 here; its assertion fires at 3639
-    assert_eq!(limit, 3639, "guard must mirror the assertion, not the helper");
+    assert_eq!(limit, 3639);
     assert!(index.search(&["x".repeat(limit)], SearchConfig::default()).is_ok());
     let err = index.search(&["x".repeat(limit + 1)], SearchConfig::default()).unwrap_err();
     assert!(err.contains("too long"), "{err}");

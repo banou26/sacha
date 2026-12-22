@@ -197,29 +197,16 @@ fn by_length_desc(mut codes: Vec<&'static str>) -> Vec<&'static str> {
     codes
 }
 
-// the three lists below are `OnceLock`-cached because all three are consulted at every character position while scanning a name, and allocating and sorting them per call was the bulk of parse time; do not go back to building them per call
-/// All three lists below are consulted at every character position while
-/// scanning a name, so they are built once rather than allocated and sorted per
-/// call. That alone was the bulk of parse time.
-///
-/// Get all language codes for matching (sorted by length descending)
-pub fn language_codes() -> &'static [&'static str] {
-    static CODES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    CODES.get_or_init(|| by_length_desc(NORMALIZED_LANGUAGES.iter().map(|l| l.code).collect()))
+fn language_codes() -> Vec<&'static str> {
+    by_length_desc(NORMALIZED_LANGUAGES.iter().map(|l| l.code).collect())
 }
 
-/// Get all subtitle language codes for matching (sorted by length descending)
-pub fn subtitle_language_codes() -> &'static [&'static str] {
-    static CODES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    CODES.get_or_init(|| {
-        by_length_desc(NORMALIZED_SUBTITLE_LANGUAGES.iter().map(|l| l.code).collect())
-    })
+fn subtitle_language_codes() -> Vec<&'static str> {
+    by_length_desc(NORMALIZED_SUBTITLE_LANGUAGES.iter().map(|l| l.code).collect())
 }
 
-/// Get all source term keys (sorted by length descending)
-pub fn source_term_keys() -> &'static [&'static str] {
-    static KEYS: OnceLock<Vec<&'static str>> = OnceLock::new();
-    KEYS.get_or_init(|| by_length_desc(SOURCE_TERMS.iter().map(|(k, _)| *k).collect()))
+fn source_term_keys() -> Vec<&'static str> {
+    by_length_desc(SOURCE_TERMS.iter().map(|(k, _)| *k).collect())
 }
 
 #[cfg(test)]
@@ -249,9 +236,9 @@ mod tests {
             ("RESOLUTION_ALIASES", RESOLUTION_ALIASES.to_vec(), false),
             ("AUDIO_LANGUAGE_TERMS", AUDIO_LANGUAGE_TERMS.to_vec(), false),
             ("AUDIO_LANGUAGE_TERMS_CASE_SENSITIVE", AUDIO_LANGUAGE_TERMS_CASE_SENSITIVE.to_vec(), true),
-            ("language_codes", language_codes().to_vec(), true),
-            ("subtitle_language_codes", subtitle_language_codes().to_vec(), false),
-            ("source_term_keys", source_term_keys().to_vec(), true),
+            ("language_codes", language_codes(), true),
+            ("subtitle_language_codes", subtitle_language_codes(), false),
+            ("source_term_keys", source_term_keys(), true),
             ("RESOLUTION_STRS", RESOLUTION_STRS.to_vec(), false),
             ("NOTE_TERMS", NOTE_TERMS.to_vec(), false),
         ]
@@ -367,6 +354,8 @@ impl TermIndex {
     }
 }
 
+/// An index built on first use and kept: the matchers ask for one at every character position, and
+/// building the lists there was the bulk of parse time.
 macro_rules! term_index {
     ($name:ident, $kind:ident, $terms:expr) => {
         pub fn $name() -> &'static TermIndex {
@@ -388,18 +377,6 @@ term_index!(ix_season_part_terms, icase, SEASON_PART_TERMS);
 term_index!(ix_resolution_aliases, icase, RESOLUTION_ALIASES);
 term_index!(ix_audio_language_terms, icase, AUDIO_LANGUAGE_TERMS);
 term_index!(ix_audio_language_exact, exact, AUDIO_LANGUAGE_TERMS_CASE_SENSITIVE);
-
-pub fn ix_language_codes() -> &'static TermIndex {
-    static I: OnceLock<TermIndex> = OnceLock::new();
-    I.get_or_init(|| TermIndex::exact(language_codes()))
-}
-
-pub fn ix_subtitle_language_codes() -> &'static TermIndex {
-    static I: OnceLock<TermIndex> = OnceLock::new();
-    I.get_or_init(|| TermIndex::icase(subtitle_language_codes()))
-}
-
-pub fn ix_source_term_keys() -> &'static TermIndex {
-    static I: OnceLock<TermIndex> = OnceLock::new();
-    I.get_or_init(|| TermIndex::exact(source_term_keys()))
-}
+term_index!(ix_language_codes, exact, &language_codes());
+term_index!(ix_subtitle_language_codes, icase, &subtitle_language_codes());
+term_index!(ix_source_term_keys, exact, &source_term_keys());

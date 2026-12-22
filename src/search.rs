@@ -118,19 +118,12 @@ impl Index {
         self.parsed.get(index)
     }
 
-    /// Longest query this configuration accepts. Beyond it frizbee's score
-    /// overflows `u16` and it aborts, which in wasm takes the whole module
-    /// down, so queries are checked rather than passed straight through.
-    ///
-    /// This mirrors frizbee's own assertion rather than calling its public
-    /// `Scoring::max_needle_len`, which reports 10922 for the default scoring
-    /// where the assertion actually fires at 3639. The helper leaves the prefix,
-    /// exact-match and mismatch terms out of its headroom; the assertion
-    /// subtracts all three.
+    /// Longest query this configuration accepts. Beyond it frizbee's score no
+    /// longer fits its `u16` and stops at the top, so queries are checked
+    /// rather than passed straight through.
     pub fn max_query_len(max_typos: Option<u16>) -> usize {
-        needle_limit(&frizbee_config(max_typos).scoring)
+        frizbee_config(max_typos).scoring.max_needle_len()
     }
-
 
     /// Scores every release against every query, keeping each release's best
     /// pair. Passing a show's aliases together is the point: a release named
@@ -185,35 +178,6 @@ impl Index {
     }
 }
 
-
-/// Longest needle the given scoring accepts. Beyond it frizbee's score overflows `u16` and it
-/// aborts, which in wasm takes the whole module down, so both the queries and the keys are checked
-/// rather than passed straight through.
-///
-/// This mirrors frizbee's own assertion rather than calling its public `Scoring::max_needle_len`,
-/// which reports 10922 for the default scoring where the assertion actually fires at 3639. The
-/// helper leaves the prefix, exact-match and mismatch terms out of its headroom; the assertion
-/// subtracts all three.
-fn needle_limit(s: &Scoring) -> usize {
-    // frizbee's `max_per_char_bonus`
-    let bonus = s.delimiter_bonus.max(s.capitalization_bonus);
-    let amortized = bonus.div_ceil(2).max(bonus.saturating_sub(s.gap_open_penalty));
-    let per_char_bonus = amortized.saturating_add(s.matching_case_bonus);
-    // frizbee's `max_one_time_bonus`
-    let one_time_bonus = bonus - amortized;
-
-    let max_per_char = s.match_score.saturating_add(per_char_bonus);
-    if max_per_char == 0 {
-        return usize::MAX;
-    }
-    let headroom = u16::MAX
-        .saturating_sub(s.prefix_bonus)
-        .saturating_sub(s.exact_match_bonus)
-        .saturating_sub(s.mismatch_penalty)
-        .saturating_sub(one_time_bonus);
-    (headroom / max_per_char) as usize
-}
-
 /// A title shorter than this carries too little to be a title. `part`, which a release name leaves
 /// behind whenever it writes `Season 3 Part 2`, is worth 4 and is the reason the floor exists: as a
 /// candidate it is trivially contained in any alias mentioning a part, and it scored 0.895 against
@@ -242,11 +206,20 @@ fn title_config() -> Config {
         .scoring(Scoring { gap_extend_penalty: 6, exact_match_bonus: 0, ..Scoring::default() })
 }
 
+/// What frizbee scores `text` against itself, read off its rules rather than asked: every character
+/// matches in its own case, the first one earns the prefix bonus and each one that follows a delimiter
+/// the delimiter bonus. Asking builds a matcher per key, 4 to 7 times the rest of an index.
 fn self_score(text: &str, config: &Config) -> u16 {
-    if text.is_empty() {
-        return 0;
+    // a longer text goes through frizbee's greedy fallback, whose rules differ
+    if text.len() > 1024 {
+        return Matcher::new(text, config).match_list(&[text])[0].score;
     }
-    Matcher::new(text, config).match_list(&[text]).first().map_or(0, |m| m.score)
+    let s = &config.scoring;
+    let delimiter = |b: u8| b.is_ascii() && !b.is_ascii_alphanumeric();
+    let after_delimiter = text.as_bytes().windows(2).filter(|w| delimiter(w[0]) && !delimiter(w[1]));
+    s.prefix_bonus
+        + text.chars().count() as u16 * (s.match_score + s.matching_case_bonus)
+        + after_delimiter.count() as u16 * s.delimiter_bonus
 }
 
 fn push_key(into: &mut Vec<String>, text: String) {
@@ -283,7 +256,7 @@ fn keys_of(name: &str, parsed: &crate::parser::ParseResult) -> Vec<String> {
 
 fn build_keys(names: &[String], parsed: &[crate::parser::ParseResult]) -> Keys {
     let config = title_config();
-    let limit = needle_limit(&config.scoring);
+    let limit = config.scoring.max_needle_len();
     let mut keys = Keys::default();
     for (i, name) in names.iter().enumerate() {
         let empty = crate::parser::ParseResult::default();
@@ -298,6 +271,9 @@ fn build_keys(names: &[String], parsed: &[crate::parser::ParseResult]) -> Keys {
     }
     keys
 }
+
+/// A release's best pair so far: its score, then the positions of the alias and of the key.
+type Best = Option<(f32, usize, usize)>;
 
 /// One release, scored against a show's aliases.
 #[derive(Debug, Clone, Serialize)]
@@ -336,32 +312,20 @@ impl Index {
     /// does name the show that `Dr. Stone Season 3 Part 2` belongs to. Separating seasons is the
     /// season and airing window's job, and this never substitutes for them.
     pub fn title_scores(&self, aliases: &[String]) -> Vec<f32> {
-        let mut best = vec![0f32; self.parsed.len()];
-        self.walk_titles(aliases, |release, score, _, _| {
-            if score > best[release] {
-                best[release] = score;
-            }
-        });
-        best
+        let best = self.best_titles(&self.query_keys(aliases));
+        best.into_iter().map(|pair| pair.map_or(0.0, |(score, ..)| score)).collect()
     }
 
     /// Like [`title_scores`](Index::title_scores), but keeps the pair behind each score and returns
     /// only the releases at or above `min_score`, best first.
     pub fn title_matches(&self, aliases: &[String], min_score: f32) -> Vec<TitleMatch> {
-        let mut best: Vec<Option<(f32, usize, usize)>> = vec![None; self.parsed.len()];
-        self.walk_titles(aliases, |release, score, query, key| {
-            let slot = &mut best[release];
-            if slot.is_none_or(|(current, ..)| score > current) {
-                *slot = Some((score, query, key));
-            }
-        });
-
         let queries = self.query_keys(aliases);
-        let mut hits: Vec<TitleMatch> = best
+        let mut hits: Vec<TitleMatch> = self
+            .best_titles(&queries)
             .into_iter()
             .enumerate()
-            .filter_map(|(release, slot)| {
-                let (score, query, key) = slot?;
+            .filter_map(|(release, pair)| {
+                let (score, query, key) = pair?;
                 (score >= min_score).then(|| TitleMatch {
                     index: release as u32,
                     score,
@@ -377,7 +341,7 @@ impl Index {
     /// The aliases in the form the keys are in. An alias gets the same two readings a name does, so
     /// `Dr. Stone Season 3 Part 2` reaches a release that says `Dr. Stone - New World`.
     fn query_keys(&self, aliases: &[String]) -> Vec<String> {
-        let limit = needle_limit(&title_config().scoring);
+        let limit = title_config().scoring.max_needle_len();
         let mut out = Vec::new();
         for alias in aliases {
             let key = crate::title_key::key(alias);
@@ -388,88 +352,54 @@ impl Index {
         out
     }
 
-    /// Scores every (alias, key) pair in both directions and hands each result to `take`.
+    /// The best pair of every release, over every (alias, key) pair in both directions.
     ///
     /// Both directions, because Smith-Waterman is not symmetric: the needle is what has to be
     /// accounted for, so a long alias against a short title has to open gaps that the short title
     /// against the long alias never opens. Running the pair only one way costs 29 of 2,625 real
     /// releases their match one way round and 497 the other.
-    fn walk_titles(&self, aliases: &[String], mut take: impl FnMut(usize, f32, usize, usize)) {
+    ///
+    /// Nothing scores above 1, so a release that got there is left out of the pairs still to come:
+    /// most of a search for a show names it exactly.
+    fn best_titles(&self, queries: &[String]) -> Vec<Best> {
+        let Keys { text, owner, selves } = &self.keys;
         let config = title_config();
-        let queries = self.query_keys(aliases);
-        if queries.is_empty() || self.keys.text.is_empty() {
-            return;
-        }
-        let selves: Vec<u16> = queries.iter().map(|q| self_score(q, &config)).collect();
+        let query_selves: Vec<u16> = queries.iter().map(|q| self_score(q, &config)).collect();
+        let queries: Vec<&str> = queries.iter().map(String::as_str).collect();
+
+        let mut best: Vec<Best> = vec![None; self.parsed.len()];
+        let done = |best: &[Best], ki: usize| {
+            best[owner[ki] as usize].is_some_and(|(score, ..)| score == 1.0)
+        };
+        let take = |best: &mut [Best], score: u16, qi: usize, ki: usize| {
+            let ratio = (score as f32 / query_selves[qi].min(selves[ki]) as f32).min(1.0);
+            let slot = &mut best[owner[ki] as usize];
+            if slot.is_none_or(|(current, ..)| ratio > current) {
+                *slot = Some((ratio, qi, ki));
+            }
+        };
 
         for (qi, query) in queries.iter().enumerate() {
-            if selves[qi] == 0 {
-                continue;
-            }
-            let mut matcher = Matcher::new(query.as_str(), &config);
-            for m in matcher.match_list(&self.keys.text) {
-                let ki = m.index as usize;
-                let denominator = selves[qi].min(self.keys.selves[ki].max(1));
-                let ratio = (m.score as f32 / denominator as f32).min(1.0);
-                take(self.keys.owner[ki] as usize, ratio, qi, ki);
+            let left: Vec<usize> = (0..text.len()).filter(|&ki| !done(&best, ki)).collect();
+            let keys: Vec<&str> = left.iter().map(|&ki| text[ki].as_str()).collect();
+            for m in Matcher::new(*query, &config).match_list(&keys) {
+                take(&mut best, m.score, qi, left[m.index as usize]);
             }
         }
         // only where the key could be the shorter side: where it is the longer one the forward pass
         // has already aligned the shorter needle, and building a matcher per key is the whole cost
         let longest = queries.iter().map(|q| crate::title_key::weight(q)).max().unwrap_or(0);
-        for (ki, key) in self.keys.text.iter().enumerate() {
-            if self.keys.selves[ki] == 0 || crate::title_key::weight(key) > longest {
+        for (ki, key) in text.iter().enumerate() {
+            if done(&best, ki) || crate::title_key::weight(key) > longest {
                 continue;
             }
-            let mut matcher = Matcher::new(key.as_str(), &config);
-            for m in matcher.match_list(&queries) {
-                let qi = m.index as usize;
-                if selves[qi] == 0 {
-                    continue;
-                }
-                let denominator = selves[qi].min(self.keys.selves[ki]);
-                let ratio = (m.score as f32 / denominator as f32).min(1.0);
-                take(self.keys.owner[ki] as usize, ratio, qi, ki);
+            for m in Matcher::new(key.as_str(), &config).match_list(&queries) {
+                take(&mut best, m.score, m.index as usize, ki);
             }
         }
+        best
     }
 }
-
-#[wasm_bindgen(typescript_custom_section)]
-const TS_SEARCH: &'static str = r#"
-export interface SearchOptions {
-  /** Query characters allowed to go unmatched. `null` scores every entry
-   *  instead of dropping those that do not contain the query in order.
-   *  Defaults to 0. */
-  maxTypos?: number | null;
-  /** Smallest score worth returning. Defaults to 1. */
-  minScore?: number;
-  /** Cap on returned rows. 0 or omitted means no cap. */
-  limit?: number;
-}
-
-export interface TitleMatch {
-  /** Position in the list the index was built from. */
-  index: number;
-  /** 0 to 1: how much of the shorter of the two titles the longer one contains. */
-  score: number;
-  /** The release title that scored best, in the form it was compared in. */
-  title: string;
-  /** The alias that scored best, in the form it was compared in. */
-  alias: string;
-}
-
-export interface SearchHit {
-  /** Position in the list the index was built from. */
-  index: number;
-  /** Best score across every (query, title candidate) pair. */
-  score: number;
-  /** The title candidate that scored best. */
-  title: string;
-  /** Whether that candidate equals the query exactly. */
-  exact: boolean;
-}
-"#;
 
 /// A parsed list of release names that can be searched repeatedly.
 ///
@@ -621,4 +551,22 @@ fn read_options(options: Option<&js_sys::Object>) -> Result<SearchConfig, JsValu
         config.limit = n as usize;
     }
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_self_score_is_the_one_frizbee_gives() {
+        let config = title_config();
+        let long = "[進撃の巨人] (tv) ".repeat(80);
+        let names = include_str!("../tests/nyaa.txt").lines().chain(include_str!("../tests/anime.txt").lines());
+        for name in names.chain([long.as_str()]) {
+            for key in keys_of(name, &crate::parser::parse(name).unwrap_or_default()) {
+                let asked = Matcher::new(key.as_str(), &config).match_list(&[key.as_str()])[0].score;
+                assert_eq!(self_score(&key, &config), asked, "{key}");
+            }
+        }
+    }
 }
