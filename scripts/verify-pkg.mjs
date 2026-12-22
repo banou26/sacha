@@ -70,6 +70,9 @@ if (scoredMs > 1000) failures.push(`  titleScores over ${walk.names.length} rele
 const named = scores.filter(score => score === 1).length
 if (named !== 395) failures.push(`  ${named} releases of the walk name the show outright, wanted 395`)
 
+// types/sacha.d.ts is written by hand, and it called the alias `query` up to 0.2.6
+const fields = Object.keys(index.titleMatches(walk.aliases, 1)[0]).sort().join()
+if (fields !== 'alias,index,score,title') failures.push(`  a title match carries ${fields}`)
 index.free()
 
 // Only wasm can show this one: frizbee leaves its filter for one and two typos out there, and 0.12's missed some names.

@@ -91,10 +91,10 @@ export interface TitleMatch {
   index: number
   /** 0 to 1, comparable across releases and across shows. */
   score: number
-  /** The alias that scored best. */
-  query: string
-  /** The form of the release's title that it scored against. */
+  /** The form of the release's title that scored best. */
   title: string
+  /** The alias that it scored against, in the form it was compared in. */
+  alias: string
 }
 
 /**
